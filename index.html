@@ -1,0 +1,532 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>Space Shooter - Mini Proyecto Phaser</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body {
+      margin: 0;
+      background: #0b0b14;
+      color: #eee;
+      font-family: Arial, Helvetica, sans-serif;
+    }
+    #game-container {
+      width: 800px;
+      margin: 20px auto;
+      border: 6px solid #111;
+      box-shadow: 0 6px 30px rgba(0,0,0,0.7);
+    }
+    .info {
+      width: 800px;
+      margin: 8px auto;
+      display:flex;
+      justify-content:space-between;
+      color:#ddd;
+      font-size:14px;
+    }
+    .info div { padding:4px 8px; }
+  </style>
+  <!-- Phaser CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
+</head>
+<body>
+  <div id="game-container"></div>
+  <div class="info">
+    <div>Vidas: <span id="lives-display">-</span></div>
+    <div>Puntos: <span id="score-display">0</span></div>
+    <div>Mejor puntaje: <span id="best-display">0</span></div>
+    <div>Presiona ← → para mover y ↑ para disparar</div>
+  </div>
+
+<script>
+
+const GAME_WIDTH = 670;
+const GAME_HEIGHT = 800;
+
+const config = {
+  type: Phaser.AUTO,
+  parent: 'game-container',
+  width: GAME_WIDTH,
+  height: GAME_HEIGHT,
+  backgroundColor: '#0b0b14',
+  physics: {
+    default: 'arcade',
+    arcade: {
+      gravity: { y: 0 }, // controlaremos movimiento del jugador manualmente (anti-gravedad feel)
+      debug: false
+    }
+  },
+  scene: {
+    preload: preload,
+    create: create,
+    update: update
+  }
+};
+
+const game = new Phaser.Game(config);
+
+let player;
+let cursors;
+let bullets;
+let lastFired = 0;
+let enemyGroup;
+let enemyBullets;
+let score = 0;
+let lives = 3;
+let bestScore = 0;
+let canShoot = true;
+let starfield;
+
+function preload() {
+
+  // Nave del jugador 
+  this.graphics = this.make.graphics({x:0,y:0,add:false});
+  this.graphics.fillStyle(0xeeeeee, 1);
+  this.graphics.fillTriangle(16,0, 0,32, 32,32);
+  this.graphics.generateTexture('player_ship', 32, 32);
+  this.graphics.clear();
+
+  // Motor (thruster) -> una textura pequeña
+  this.graphics.fillStyle(0xffd200,1);
+  this.graphics.fillRect(12,28,8,6);
+  this.graphics.generateTexture('thruster', 32,32);
+  this.graphics.clear();
+
+  // Bala del jugador
+  this.graphics.fillStyle(0x3fe0ff, 1);
+  this.graphics.fillRect(4,0,4,12);
+  this.graphics.generateTexture('bullet', 8, 12);
+  this.graphics.clear();
+
+  // Enemigo tipo1 (muere con 1 golpe)
+  this.graphics.fillStyle(0xff4466,1);
+  this.graphics.fillRect(0,0,28,20);
+  this.graphics.generateTexture('enemy_a', 28,20);
+  this.graphics.clear();
+
+  // Enemigo tipo2 (requiere 2 golpes)
+  this.graphics.fillStyle(0x88ff88,1);
+  this.graphics.fillRect(0,0,30,22);
+  // añadir "armadura" pixel
+  this.graphics.fillStyle(0x116611,1);
+  this.graphics.fillRect(6,6,18,8);
+  this.graphics.generateTexture('enemy_b', 30,22);
+  this.graphics.clear();
+
+  // Balas de enemigos
+  this.graphics.fillStyle(0xffcc00,1);
+  this.graphics.fillRect(3,0,4,10);
+  this.graphics.generateTexture('ebullet', 6,10);
+  this.graphics.clear();
+
+  // Explosión simple
+  this.graphics.fillStyle(0xffaa66,1);
+  this.graphics.fillCircle(8,8,8);
+  this.graphics.generateTexture('explosion', 16,16);
+  this.graphics.clear();
+
+  // Fondo de estrellas: generamos una imagen que se moverá
+  const stars = this.textures.createCanvas('stars', GAME_WIDTH, GAME_HEIGHT);
+  const ctx = stars.getContext();
+  ctx.fillStyle = '#02020a';
+  ctx.fillRect(0,0,GAME_WIDTH,GAME_HEIGHT);
+  for (let i=0;i<200;i++) {
+    const x = Phaser.Math.Between(0, GAME_WIDTH);
+    const y = Phaser.Math.Between(0, GAME_HEIGHT);
+    const r = Phaser.Math.Between(1,2);
+    ctx.fillStyle = ['#999','#ddd','#7fcfff'][Phaser.Math.Between(0,2)];
+    ctx.fillRect(x,y,r,r);
+  }
+  stars.refresh();
+}
+
+function create() {
+  // lectura del mejor puntaje
+  bestScore = parseInt(localStorage.getItem('bestScore')) || 0;
+  document.getElementById('best-display').innerText = bestScore;
+
+  // fondo animado: añadimos una image basada en textura 'stars' y la duplicamos para scroll vertical
+  starfield = this.add.tileSprite(0,0,GAME_WIDTH,GAME_HEIGHT,'stars').setOrigin(0).setScrollFactor(0);
+
+  // Player
+  player = this.physics.add.sprite(GAME_WIDTH/2, GAME_HEIGHT - 80, 'player_ship');
+  player.setCollideWorldBounds(true);
+  player.setDragX(600);
+  player.speed = 220;
+  player.lastDirection = 'idle';
+  player.hp = 1; // not used but placeholder
+  // thruster (se usará para animación de propulsores)
+  player.thruster = this.add.sprite(player.x, player.y+12, 'thruster').setAlpha(0.0);
+  player.thruster.setDepth(1);
+
+  // Bullets grupo jugador
+  bullets = this.physics.add.group({
+    classType: Phaser.GameObjects.Image,
+    defaultKey: 'bullet',
+    maxSize: 20,
+    runChildUpdate: true
+  });
+
+  // Enemies
+  enemyGroup = this.physics.add.group();
+
+  // Crear formación de enemigos (filas x columnas)
+  createEnemyFormation(this);
+
+  // Balas de enemigos
+  enemyBullets = this.physics.add.group({
+    classType: Phaser.GameObjects.Image,
+    defaultKey: 'ebullet',
+    maxSize: 30,
+    runChildUpdate: true
+  });
+
+  // Colisiones: bala jugador vs enemigos
+  this.physics.add.overlap(bullets, enemyGroup, onBulletHitEnemy, null, this);
+
+  // Colisiones: balas enemigos vs player
+  this.physics.add.overlap(enemyBullets, player, onEnemyBulletHitPlayer, null, this);
+
+  // Colisiones: enemigo vs player (si se tocan)
+  this.physics.add.overlap(enemyGroup, player, onEnemyCollidePlayer, null, this);
+
+  // Input
+  cursors = this.input.keyboard.createCursorKeys();
+
+  // Temporizador: enemigos disparan aleatoriamente
+  this.time.addEvent({
+    delay: 800,
+    loop: true,
+    callback: enemyTryShoot,
+    callbackScope: this
+  });
+
+  // Mostrar vidas y puntajes en UI DOM
+  document.getElementById('lives-display').innerText = lives;
+  document.getElementById('score-display').innerText = score;
+
+  // Cámara / world bounds
+  this.cameras.main.setBackgroundColor('#0b0b14');
+}
+
+function update(time, delta) {
+  // Mover el fondo para simular desplazamiento
+  starfield.tilePositionY -= 0.4 * (delta / 16.6);
+
+  // Player input: movimiento horizontal con "sensación" de antigravedad (float) y animaciones
+  let vx = 0;
+  if (cursors.left.isDown) {
+    vx = -player.speed;
+    player.lastDirection = 'left';
+    player.setAngle(-8);
+    player.thruster.setAlpha(1.0);
+    player.thruster.x = player.x;
+    player.thruster.y = player.y + 14;
+  } else if (cursors.right.isDown) {
+    vx = player.speed;
+    player.lastDirection = 'right';
+    player.setAngle(8);
+    player.thruster.setAlpha(1.0);
+    player.thruster.x = player.x;
+    player.thruster.y = player.y + 14;
+  } else {
+    // ligera oscilación vertical para 'antigravedad'
+    player.lastDirection = 'idle';
+    player.setAngle(0);
+    player.thruster.setAlpha(0.3 + Math.abs(Math.sin(time/200))/2);
+    // thruster sigue al jugador
+    player.thruster.x = player.x;
+    player.thruster.y = player.y + 14;
+  }
+
+  // Aplicamos velocidad horizontal (sin gravedad vertical)
+  player.setVelocityX(vx);
+
+  // Movimiento vertical flotante: permite mover ligeramente hacia arriba con tecla arriba, y volver a bajar
+  if (cursors.up.isDown) {
+    // Disparo cuando se pulsa arriba (también se puede disparar con espacio)
+    if (time > lastFired + 300 && canShoot) {
+      fireBullet(this);
+      lastFired = time;
+    }
+    // pequeña elevación al sostener arriba (anti-grav feel)
+    player.setVelocityY(-60);
+  } else {
+    // suelta y baja lentamente
+    player.setVelocityY(40);
+  }
+
+  // Actualizar UI
+  document.getElementById('lives-display').innerText = lives;
+  document.getElementById('score-display').innerText = score;
+
+  // Actualizar thruster posición relativa en todo momento
+  player.thruster.x = player.x;
+  player.thruster.y = player.y + 14;
+
+  // Si no quedan enemigos: regenerar formación
+  if (enemyGroup.countActive(true) === 0) {
+    // puntito de pausa y nueva oleada
+    this.time.delayedCall(800, () => createEnemyFormation(this), [], this);
+  }
+}
+
+/* ------------------ Funciones de juego ------------------ */
+
+function fireBullet(scene) {
+  const b = bullets.get(player.x, player.y - 18, 'bullet');
+  if (b) {
+    b.setActive(true);
+    b.setVisible(true);
+    scene.physics.world.enable(b);
+    b.body.setVelocityY(-320);
+    b.body.allowGravity = false;
+    // destruimos cuando sale de pantalla
+    b.checkWorldBounds = true;
+    b.outOfBoundsKill = true;
+    // pequeña rejilla para sonidos o efectos (no incluida)
+  }
+}
+
+// Crear formación de enemigos: filas x columnas. Mezclamos tipo A y B.
+function createEnemyFormation(scene) {
+  const cols = 8;
+  const rows = 4;
+  const startX = 60;
+  const startY = 60;
+  const spacingX = 52;
+  const spacingY = 44;
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      // aleatoriamente asignar tipo b con menor probabilidad
+      const type = (Math.random() < 0.25) ? 'B' : 'A';
+      const key = (type === 'A') ? 'enemy_a' : 'enemy_b';
+      const ex = startX + c * spacingX;
+      const ey = startY + r * spacingY;
+      const enemy = scene.physics.add.sprite(ex, ey, key);
+      enemy.setData('type', type);
+      enemy.setData('hp', (type === 'A') ? 1 : 2); // tipo B necesita 2 disparos
+      enemy.setData('lastShot', 0);
+      enemy.setVelocityX(Phaser.Math.Between(-30, 30));
+      enemy.setBounceX(1);
+      enemy.setCollideWorldBounds(true);
+      enemyGroup.add(enemy);
+      // movimiento oscilatorio: tween
+      scene.tweens.add({
+        targets: enemy,
+        y: enemy.y + Phaser.Math.Between(-8, 8),
+        duration: Phaser.Math.Between(800,1400),
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeInOut'
+      });
+    }
+  }
+
+  // Hacer que toda la formación se mueva como "nivel"
+  scene.tweens.add({
+    targets: enemyGroup.getChildren(),
+    x: '+=0',
+    y: '+=0',
+    ease: 'Linear',
+    duration: 2000,
+    repeat: 0,
+    onComplete: () => {
+      // opción: mover la formación horizontalmente en bloque
+      scene.tweens.add({
+        targets: enemyGroup.getChildren(),
+        x: '+=40',
+        duration: 2000,
+        ease: 'Sine.easeInOut',
+        yoyo: true,
+        repeat: -1
+      });
+    }
+  });
+}
+
+// Cuando una bala del jugador colisiona con un enemigo
+function onBulletHitEnemy(bullet, enemy) {
+  // destruir bala
+  bullet.destroy();
+
+  // restar vida al enemigo
+  let hp = enemy.getData('hp') || 1;
+  hp -= 1;
+  enemy.setData('hp', hp);
+
+  const scene = enemy.scene;
+  // crear efecto explosión pequeño
+  const ex = scene.add.sprite(enemy.x, enemy.y, 'explosion');
+  scene.time.delayedCall(200, () => ex.destroy());
+
+  if (hp <= 0) {
+    // sumar puntos según tipo
+    const type = enemy.getData('type');
+    const gained = (type === 'A') ? 10 : 20;
+    score += gained;
+
+    // animación de muerte (pequeña escala y destruir)
+    scene.tweens.add({
+      targets: enemy,
+      scale: 0,
+      alpha: 0,
+      duration: 250,
+      onComplete: () => {
+        enemy.destroy();
+      }
+    });
+  } else {
+    // si quedó con 1 HP (era B), hacemos un parpadeo
+    enemy.setTint(0xff8888);
+    scene.time.delayedCall(120, () => enemy.clearTint());
+  }
+
+  // actualizar mejor puntaje
+  if (score > bestScore) {
+    bestScore = score;
+    localStorage.setItem('bestScore', bestScore);
+    document.getElementById('best-display').innerText = bestScore;
+  }
+}
+
+// Enemigos intentan disparar aleatoriamente
+function enemyTryShoot() {
+  if (!enemyGroup) return;
+  const enemies = enemyGroup.getChildren();
+  if (enemies.length === 0) return;
+  // elegir un enemigo aleatorio con probabilidad baja
+  if (Math.random() < 0.45) {
+    const shooter = Phaser.Utils.Array.GetRandom(enemies);
+    if (shooter && shooter.active) {
+      shootFromEnemy(shooter);
+    }
+  }
+}
+
+function shootFromEnemy(enemy) {
+  const scene = enemy.scene;
+  // limitar frecuencia por enemigo
+  const now = Date.now();
+  if (now - enemy.getData('lastShot') < 600) return;
+  enemy.setData('lastShot', now);
+
+  const ebullet = enemyBullets.get(enemy.x, enemy.y + 14, 'ebullet');
+  if (ebullet) {
+    ebullet.setActive(true);
+    ebullet.setVisible(true);
+    scene.physics.world.enable(ebullet);
+    ebullet.body.setVelocityY(160 + Phaser.Math.Between(0,60));
+    ebullet.body.allowGravity = false;
+    // si sale de pantalla, se destruye
+    ebullet.checkWorldBounds = true;
+    ebullet.outOfBoundsKill = true;
+  }
+}
+
+// Cuando la bala enemiga impacta al jugador
+function onEnemyBulletHitPlayer(playerObj, bullet) {
+  // destruir bala
+  bullet.destroy();
+  loseLife(playerObj.scene);
+}
+
+// Cuando un enemigo colisiona con el jugador
+function onEnemyCollidePlayer(playerObj, enemy) {
+  // causar daño y destruir enemigo
+  const scene = enemy.scene;
+  // pequeño efecto
+  const ex = scene.add.sprite(playerObj.x, playerObj.y, 'explosion');
+  scene.time.delayedCall(200, () => ex.destroy());
+
+  // destruir el enemigo (sin puntos)
+  enemy.destroy();
+
+  loseLife(scene);
+}
+
+// Restar vida y comprobar fin del juego
+function loseLife(scene) {
+  lives -= 1;
+  // efecto visual xdd
+  const flash = scene.add.rectangle(player.x, player.y, 60, 60, 0xff4444, 0.25);
+  scene.tweens.add({
+    targets: flash,
+    alpha: 0,
+    duration: 180,
+    onComplete: () => flash.destroy()
+  });
+
+  if (lives <= 0) {
+    // Fin del juego: mostrar texto y reiniciar
+    endGame(scene);
+  } else {
+    // breve invulnerabilidad y reposicionar
+    player.x = GAME_WIDTH/2;
+    player.y = GAME_HEIGHT - 80;
+    // borrar balas en pantalla
+    enemyBullets.clear(true, true);
+ 
+    scene.tweens.add({
+      targets: player,
+      alpha: 0.3,
+      ease: 'Linear',
+      duration: 100,
+      yoyo: true,
+      repeat: 6,
+      onComplete: () => {
+        player.setAlpha(1);
+      }
+    });
+  }
+}
+
+// Fin de juego: mostrar mensaje y reiniciar después de 1.2s
+function endGame(scene) {
+  // actualizar mejor puntaje
+  if (score > bestScore) {
+    bestScore = score;
+    localStorage.setItem('bestScore', bestScore);
+    document.getElementById('best-display').innerText = bestScore;
+  }
+
+  const style = { font: '22px Arial', fill: '#fff', align: 'center' };
+  const msg = scene.add.text(GAME_WIDTH/2, GAME_HEIGHT/2 - 20, 'GAME OVER', style).setOrigin(0.5);
+  const sub = scene.add.text(GAME_WIDTH/2, GAME_HEIGHT/2 + 18, `Puntos: ${score}\nSe reiniciará...`, { font: '14px Arial', fill:'#ddd', align:'center' }).setOrigin(0.5);
+
+  // congelar controles
+  canShoot = false;
+  player.setActive(false);
+  player.setVisible(false);
+  player.thruster.setVisible(false);
+
+  scene.time.delayedCall(1400, () => {
+    // reiniciar variables
+    score = 0;
+    lives = 3;
+    // limpiar grupos
+    bullets.clear(true, true);
+    enemyBullets.clear(true, true);
+    enemyGroup.clear(true, true);
+    // destruir textos
+    msg.destroy();
+    sub.destroy();
+    // respawn 
+    player.setActive(true);
+    player.setVisible(true);
+    player.setScale(1);
+    player.setAlpha(1);
+    player.x = GAME_WIDTH/2;
+    player.y = GAME_HEIGHT - 80;
+    player.thruster.setVisible(true);
+    canShoot = true;
+    // crear nueva formación
+    createEnemyFormation(scene);
+  }, [], scene);
+}
+
+</script>
+</body>
+</html>
